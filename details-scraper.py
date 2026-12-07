@@ -73,7 +73,7 @@ def _clean_otodom_val(val: str) -> str:
     if text == "n":
         return "nie"
     return text
-#
+
 
 def parse_otodom(soup: BeautifulSoup) -> str:
     next_data_tag = soup.find("script", id="__NEXT_DATA__")
@@ -140,8 +140,12 @@ def fetch_offer_details(session: requests.Session, url: str) -> Tuple[Optional[s
     if resp.status_code != 200:
         return None, f"http_{resp.status_code}"
 
-    soup = BeautifulSoup(resp.text, "html.parser")
     final_url = resp.url.lower()
+    # Przekierowanie z konkretnej oferty na ogólną listę wyników = oferta wygasła
+    if "/oferta/" in url.lower() and "/oferta/" not in final_url:
+        return None, "404"
+
+    soup = BeautifulSoup(resp.text, "html.parser")
 
     if "otodom.pl" in final_url:
         text = parse_otodom(soup)
@@ -173,15 +177,19 @@ def main():
         ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS raw_details TEXT;
         ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS details_status TEXT;
         ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS details_scraped_at TIMESTAMP;
+        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE;
+        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;
+        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS expired_at TIMESTAMP;
     """)
     conn.commit()
 
-    # Pobieramy paczkę czystych linków z widoku, które nie były jeszcze odwiedzone
+    # Pobieramy paczkę czystych, aktywnych linków z widoku, które nie były jeszcze odwiedzone
     cur.execute("""
         SELECT c.id, c.link
         FROM real_estate_clean c
         JOIN real_estate r ON c.id = r.id
         WHERE r.details_status IS NULL
+          AND r.is_active = TRUE
           AND c.link IS NOT NULL
         ORDER BY r.scraped_at DESC
         LIMIT %s;
@@ -203,14 +211,37 @@ def main():
         details_text, status = fetch_offer_details(session, link)
         stats[status] = stats.get(status, 0) + 1
 
-        # Zapis natychmiast po każdym ogłoszeniu
-        cur.execute("""
-            UPDATE real_estate
-            SET raw_details = %s,
-                details_status = %s,
-                details_scraped_at = NOW()
-            WHERE id = %s;
-        """, (details_text, status, offer_id))
+        # Zapis natychmiast po każdym ogłoszeniu z aktualizacją statusu aktywności
+        if status == "404":
+            cur.execute("""
+                UPDATE real_estate
+                SET raw_details = %s,
+                    details_status = %s,
+                    details_scraped_at = NOW(),
+                    is_active = FALSE,
+                    expired_at = COALESCE(expired_at, NOW())
+                WHERE id = %s;
+            """, (details_text, status, offer_id))
+        elif status == "ok":
+            cur.execute("""
+                UPDATE real_estate
+                SET raw_details = %s,
+                    details_status = %s,
+                    details_scraped_at = NOW(),
+                    is_active = TRUE,
+                    last_seen_at = NOW(),
+                    expired_at = NULL
+                WHERE id = %s;
+            """, (details_text, status, offer_id))
+        else:
+            cur.execute("""
+                UPDATE real_estate
+                SET raw_details = %s,
+                    details_status = %s,
+                    details_scraped_at = NOW()
+                WHERE id = %s;
+            """, (details_text, status, offer_id))
+
         conn.commit()
 
         # W razie bloka przerywamy
@@ -222,7 +253,6 @@ def main():
         else:
             consecutive_blocks = 0
 
-        
         if idx < len(rows):
             time.sleep(random.uniform(8.0, 15.0))
 
