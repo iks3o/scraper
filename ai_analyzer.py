@@ -138,11 +138,23 @@ def analyze_with_groq(api_key: str, raw_details: str) -> PlotAnalysis:
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
     }
-    schema_str = json.dumps(PlotAnalysis.model_json_schema(), ensure_ascii=False)
-    groq_system_prompt = (
-        f"{SYSTEM_PROMPT}\n\n"
-        f"Zwróć odpowiedź WYŁĄCZNIE jako poprawny obiekt JSON zgodny ze schematem:\n{schema_str}"
-    )
+    groq_system_prompt = f"""{SYSTEM_PROMPT}
+
+Zwróć odpowiedź WYŁĄCZNIE jako płaski obiekt JSON (bez zagnieżdżania w 'properties') dokładnie według tego wzoru:
+{{
+  "typ_dzialki": "budowlana | budowlano_rolna | rolna | rekreacyjna | lesna | inwestycyjna | nieznane",
+  "prad": "na_dzialce | w_drodze | brak | nieznane",
+  "woda": "na_dzialce | w_drodze | brak | nieznane",
+  "kanalizacja": "na_dzialce | w_drodze | brak | nieznane",
+  "gaz": "na_dzialce | w_drodze | brak | nieznane",
+  "zalesiona": false,
+  "linia_wn": false,
+  "inne_haczyki": false,
+  "wady_opis": "string lub null",
+  "podsumowanie": "jedno zdanie po polsku max 200 znaków",
+  "nr_dzialki": "string lub null",
+  "obreb": "string lub null"
+}}"""
 
     last_error = None
     for model_name in GROQ_MODELS:
@@ -162,8 +174,11 @@ def analyze_with_groq(api_key: str, raw_details: str) -> PlotAnalysis:
         if resp.ok:
             data = resp.json()
             raw_json = data["choices"][0]["message"]["content"]
+            parsed = json.loads(raw_json)
+            if "properties" in parsed and isinstance(parsed["properties"], dict):
+                parsed = parsed["properties"]
             print(f"  -> Sukces z Groq ({model_name})")
-            return PlotAnalysis.model_validate_json(raw_json)
+            return PlotAnalysis.model_validate(parsed)
 
         last_error = f"Groq {model_name} -> HTTP {resp.status_code}: {resp.text[:200]}"
         print(f"  -> Pomijam Groq {model_name} (HTTP {resp.status_code})...")
