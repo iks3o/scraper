@@ -125,31 +125,14 @@ def main():
     cur = conn.cursor()
 
     cur.execute("""
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_typ_dzialki TEXT;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_prad TEXT;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_woda TEXT;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_kanalizacja TEXT;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_gaz TEXT;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_zalesiona BOOLEAN;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_linia_wn BOOLEAN;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_inne_haczyki BOOLEAN;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_wady_opis TEXT;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_podsumowanie TEXT;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_nr_dzialki TEXT;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_obreb TEXT;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_status TEXT;
-        ALTER TABLE real_estate ADD COLUMN IF NOT EXISTS ai_analyzed_at TIMESTAMP;
-    """)
-    conn.commit()
-
-    cur.execute("""
-        SELECT id, raw_details
-        FROM real_estate
-        WHERE details_status = 'ok'
-          AND is_active = TRUE
-          AND raw_details IS NOT NULL
-          AND ai_status IS NULL
-        ORDER BY details_scraped_at DESC
+        SELECT r.id, r.raw_details
+        FROM real_estate r
+        LEFT JOIN real_estate_ai a ON r.id = a.offer_id
+        WHERE r.details_status = 'ok'
+          AND r.is_active = TRUE
+          AND r.raw_details IS NOT NULL
+          AND a.offer_id IS NULL
+        ORDER BY r.details_scraped_at DESC
         LIMIT %s;
     """, (args.limit,))
     rows = cur.fetchall()
@@ -168,23 +151,39 @@ def main():
         try:
             result = analyze_offer(client, raw_details)
             cur.execute("""
-                UPDATE real_estate
-                SET ai_typ_dzialki = %s,
-                    ai_prad = %s,
-                    ai_woda = %s,
-                    ai_kanalizacja = %s,
-                    ai_gaz = %s,
-                    ai_zalesiona = %s,
-                    ai_linia_wn = %s,
-                    ai_inne_haczyki = %s,
-                    ai_wady_opis = %s,
-                    ai_podsumowanie = %s,
-                    ai_nr_dzialki = %s,
-                    ai_obreb = %s,
-                    ai_status = 'ok',
-                    ai_analyzed_at = NOW()
-                WHERE id = %s;
+                INSERT INTO real_estate_ai (
+                    offer_id,
+                    analyzed_at,
+                    typ_dzialki,
+                    prad,
+                    woda,
+                    kanalizacja,
+                    gaz,
+                    zalesiona,
+                    linia_wn,
+                    inne_haczyki,
+                    wady_opis,
+                    podsumowanie,
+                    nr_dzialki,
+                    obreb
+                )
+                VALUES (%s, NOW(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (offer_id) DO UPDATE SET
+                    analyzed_at = EXCLUDED.analyzed_at,
+                    typ_dzialki = EXCLUDED.typ_dzialki,
+                    prad = EXCLUDED.prad,
+                    woda = EXCLUDED.woda,
+                    kanalizacja = EXCLUDED.kanalizacja,
+                    gaz = EXCLUDED.gaz,
+                    zalesiona = EXCLUDED.zalesiona,
+                    linia_wn = EXCLUDED.linia_wn,
+                    inne_haczyki = EXCLUDED.inne_haczyki,
+                    wady_opis = EXCLUDED.wady_opis,
+                    podsumowanie = EXCLUDED.podsumowanie,
+                    nr_dzialki = EXCLUDED.nr_dzialki,
+                    obreb = EXCLUDED.obreb;
             """, (
+                offer_id,
                 result.typ_dzialki,
                 result.prad,
                 result.woda,
@@ -197,7 +196,6 @@ def main():
                 result.podsumowanie,
                 result.nr_dzialki,
                 result.obreb,
-                offer_id,
             ))
             conn.commit()
             ok_count += 1
