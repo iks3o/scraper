@@ -9,6 +9,8 @@ x-airflow-common:
     - AIRFLOW__CORE__LOAD_EXAMPLES=False
     - AIRFLOW__WEBSERVER__SECRET_KEY=${airflowkey}
     - _PIP_ADDITIONAL_REQUIREMENTS=requests beautifulsoup4 python-dotenv
+    - PIP_ADDITIONAL_REQUIREMENTS: "google-genai pydantic"
+    - GEMINI_API_KEY: "${GEMINI_API_KEY}"
   volumes:
     - ./DAG:/opt/airflow/dags
     - ./scraper.py:/opt/airflow/scripts/scraper.py
