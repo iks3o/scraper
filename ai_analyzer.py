@@ -7,7 +7,7 @@ from typing import Literal, Optional
 import psycopg2
 import requests
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 load_dotenv()
 
@@ -82,6 +82,18 @@ class PlotAnalysis(BaseModel):
         description="Nazwa obrębu lub miejscowości jeśli podana przy numerze działki, w przeciwnym razie null.",
     )
 
+    @model_validator(mode="after")
+    def enforce_defect_consistency(self) -> "PlotAnalysis":
+        if self.wady_opis:
+            opis_lower = self.wady_opis.lower()
+            if any(w in opis_lower for w in ("drzew", "las", "leśn", "zalesi", "samosiej", "wycink")):
+                self.zalesiona = True
+            if any(w in opis_lower for w in ("słup", "linia", "napięci", "energetyczn")):
+                self.linia_wn = True
+            if not (self.zalesiona or self.linia_wn):
+                self.inne_haczyki = True
+        return self
+
 
 GEMINI_RESPONSE_SCHEMA = {
     "type": "OBJECT",
@@ -128,8 +140,9 @@ Zasady:
 1. Nie zgaduj. Jeśli o jakimś medium nie ma słowa w tekście, ustaw 'nieznane' (nie wpisuj 'brak', chyba że ogłoszenie wprost mówi o braku).
 2. 'prąd/woda przy granicy', 'w drodze', 'w ulicy' -> ustaw 'w_drodze'.
 3. 'skrzynka na działce', 'przyłącze na działce', 'uzbrojona w prąd' -> ustaw 'na_dzialce'.
-4. Zwracaj szczególną uwagę na eufemizmy: 'działka leśna', 'klimatyczny zagajnik', 'samosiejki do uporządkowania' = zalesiona: true; 'linia energetyczna', 'słup na skraju', 'strefa ochronna linii' = linia_wn: true.
-5. Odpowiadaj krótko i rzeczowo po polsku."""
+4. Zwracaj szczególną uwagę na eufemizmy: 'działka leśna', 'klimatyczny zagajnik', 'porosły drzewa', 'samosiejki do uporządkowania' = zalesiona: true; 'linia energetyczna', 'słup na skraju', 'strefa ochronna linii' = linia_wn: true.
+5. Spójność wad: jeśli wpisujesz coś w 'wady_opis', odpowiednia flaga ('zalesiona', 'linia_wn' lub 'inne_haczyki') MUSI być ustawiona na true. Jeśli brak jakichkolwiek wad, ustaw wszystkie te trzy flagi na false, a 'wady_opis' na null.
+6. Odpowiadaj krótko i rzeczowo po polsku."""
 
 
 def analyze_with_groq(api_key: str, raw_details: str) -> PlotAnalysis:
@@ -140,18 +153,18 @@ def analyze_with_groq(api_key: str, raw_details: str) -> PlotAnalysis:
     }
     groq_system_prompt = f"""{SYSTEM_PROMPT}
 
-Zwróć odpowiedź WYŁĄCZNIE jako płaski obiekt JSON (bez zagnieżdżania w 'properties') dokładnie według tego wzoru:
+Zwróć odpowiedź WYŁĄCZNIE jako płaski obiekt JSON (bez zagnieżdżania w 'properties') dokładnie według tych reguł i typów:
 {{
   "typ_dzialki": "budowlana | budowlano_rolna | rolna | rekreacyjna | lesna | inwestycyjna | nieznane",
   "prad": "na_dzialce | w_drodze | brak | nieznane",
   "woda": "na_dzialce | w_drodze | brak | nieznane",
   "kanalizacja": "na_dzialce | w_drodze | brak | nieznane",
   "gaz": "na_dzialce | w_drodze | brak | nieznane",
-  "zalesiona": false,
-  "linia_wn": false,
-  "inne_haczyki": false,
-  "wady_opis": "string lub null",
-  "podsumowanie": "jedno zdanie po polsku max 200 znaków",
+  "zalesiona": "boolean — TRUE jeśli działka jest zalesiona, mocno zadrzewiona, porośnięta drzewami/samosiejkami lub wymaga wycinki",
+  "linia_wn": "boolean — TRUE jeśli przez działkę lub nad nią przebiega linia wysokiego/średniego napięcia lub stoi na niej słup",
+  "inne_haczyki": "boolean — TRUE jeśli są inne poważne wady (brak drogi/dojazdu, teren podmokły/zalewowy, sprzedaż udziału, brak możliwości zabudowy, licytacja, duży spadek). Zadrzewienie i linie WN oznaczaj w ich własnych polach, a nie tutaj",
+  "wady_opis": "string lub null — krótka lista wykrytych wad (np. drzewa do wycinki, brak dojazdu) max 150 znaków, albo null jeśli brak jakichkolwiek wad",
+  "podsumowanie": "string — jedno konkretne zdanie po polsku: co to za działka i czy ma haczyk (max 200 znaków)",
   "nr_dzialki": "string lub null",
   "obreb": "string lub null"
 }}"""
