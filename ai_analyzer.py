@@ -10,8 +10,15 @@ from pydantic import BaseModel, Field
 
 load_dotenv()
 
-
-MODEL_NAME = "gemini-3.5-flash-lite"
+# Lista modeli w kolejności priorytetu — skrypt automatycznie przełączy się
+# na kolejny w przypadku błędu 503 (przeciążenie), 429 (limit) lub 404.
+MODELS = [
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+    "gemini-3.5-flash-lite",
+]
 
 MediaStatus = Literal["na_dzialce", "w_drodze", "brak", "nieznane"]
 PlotType = Literal[
@@ -121,7 +128,6 @@ Zasady:
 
 
 def analyze_offer(api_key: str, raw_details: str) -> PlotAnalysis:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_NAME}:generateContent?key={api_key}"
     payload = {
         "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": [
@@ -140,20 +146,27 @@ def analyze_offer(api_key: str, raw_details: str) -> PlotAnalysis:
         },
     }
 
-    for attempt in range(3):
+    last_error = None
+
+    for model_name in MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         resp = requests.post(url, json=payload, timeout=60)
-        if resp.status_code == 429 and attempt < 2:
-            print("Limit zapytań API (429) — czekam 35 sekund i ponawiam...")
-            time.sleep(35)
+
+        if resp.ok:
+            data = resp.json()
+            raw_json = data["candidates"][0]["content"]["parts"][0]["text"]
+            print(f"  -> Sukces z modelem: {model_name}")
+            return PlotAnalysis.model_validate_json(raw_json)
+
+        last_error = f"{model_name} -> HTTP {resp.status_code}: {resp.text[:200]}"
+        if resp.status_code in (404, 429, 503):
+            print(f"  -> Pomijam {model_name} (HTTP {resp.status_code}), próbuję kolejny model...")
+            time.sleep(2)
             continue
-        if not resp.ok:
-            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
 
-        data = resp.json()
-        raw_json = data["candidates"][0]["content"]["parts"][0]["text"]
-        return PlotAnalysis.model_validate_json(raw_json)
+        raise RuntimeError(last_error)
 
-    raise RuntimeError("Przekroczono liczbę prób po błędzie 429.")
+    raise RuntimeError(f"Wszystkie modele z listy zawiodły. Ostatni błąd: {last_error}")
 
 
 def main():
