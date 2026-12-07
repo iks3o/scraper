@@ -4,9 +4,8 @@ import time
 from typing import Literal, Optional
 
 import psycopg2
+import requests
 from dotenv import load_dotenv
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
 
 load_dotenv()
@@ -73,6 +72,46 @@ class PlotAnalysis(BaseModel):
     )
 
 
+RESPONSE_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "typ_dzialki": {
+            "type": "STRING",
+            "enum": [
+                "budowlana",
+                "budowlano_rolna",
+                "rolna",
+                "rekreacyjna",
+                "lesna",
+                "inwestycyjna",
+                "nieznane",
+            ],
+        },
+        "prad": {"type": "STRING", "enum": ["na_dzialce", "w_drodze", "brak", "nieznane"]},
+        "woda": {"type": "STRING", "enum": ["na_dzialce", "w_drodze", "brak", "nieznane"]},
+        "kanalizacja": {"type": "STRING", "enum": ["na_dzialce", "w_drodze", "brak", "nieznane"]},
+        "gaz": {"type": "STRING", "enum": ["na_dzialce", "w_drodze", "brak", "nieznane"]},
+        "zalesiona": {"type": "BOOLEAN"},
+        "linia_wn": {"type": "BOOLEAN"},
+        "inne_haczyki": {"type": "BOOLEAN"},
+        "wady_opis": {"type": "STRING", "nullable": True},
+        "podsumowanie": {"type": "STRING"},
+        "nr_dzialki": {"type": "STRING", "nullable": True},
+        "obreb": {"type": "STRING", "nullable": True},
+    },
+    "required": [
+        "typ_dzialki",
+        "prad",
+        "woda",
+        "kanalizacja",
+        "gaz",
+        "zalesiona",
+        "linia_wn",
+        "inne_haczyki",
+        "podsumowanie",
+    ],
+}
+
 SYSTEM_PROMPT = """Jesteś analitykiem rynku działek w Polsce. Czytasz surowe ogłoszenie z popularnego serwisu ogłoszeniowego lub Otodom i wyciągasz wyłącznie fakty.
 Zasady:
 1. Nie zgaduj. Jeśli o jakimś medium nie ma słowa w tekście, ustaw 'nieznane' (nie wpisuj 'brak', chyba że ogłoszenie wprost mówi o braku).
@@ -82,26 +121,40 @@ Zasady:
 5. Odpowiadaj krótko i rzeczowo po polsku."""
 
 
-def analyze_offer(client: genai.Client, raw_details: str) -> PlotAnalysis:
+def analyze_offer(api_key: str, raw_details: str) -> PlotAnalysis:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_NAME}:generateContent?key={api_key}"
+    payload = {
+        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "contents": [
+            {
+                "parts": [
+                    {
+                        "text": f"Przeanalizuj poniższe ogłoszenie działki:\n\n{raw_details[:5500]}"
+                    }
+                ]
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0.0,
+            "responseMimeType": "application/json",
+            "responseSchema": RESPONSE_SCHEMA,
+        },
+    }
+
     for attempt in range(3):
-        try:
-            response = client.models.generate_content(
-                model=MODEL_NAME,
-                contents=f"Przeanalizuj poniższe ogłoszenie działki:\n\n{raw_details[:5500]}",
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_PROMPT,
-                    response_mime_type="application/json",
-                    response_schema=PlotAnalysis,
-                    temperature=0.0,
-                ),
-            )
-            return PlotAnalysis.model_validate_json(response.text)
-        except Exception as exc:
-            if "429" in str(exc) and attempt < 2:
-                print("Limit zapytań API (429) — czekam 35 sekund i ponawiam...")
-                time.sleep(35)
-                continue
-            raise
+        resp = requests.post(url, json=payload, timeout=60)
+        if resp.status_code == 429 and attempt < 2:
+            print("Limit zapytań API (429) — czekam 35 sekund i ponawiam...")
+            time.sleep(35)
+            continue
+        if not resp.ok:
+            raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
+
+        data = resp.json()
+        raw_json = data["candidates"][0]["content"]["parts"][0]["text"]
+        return PlotAnalysis.model_validate_json(raw_json)
+
+    raise RuntimeError("Przekroczono liczbę prób po błędzie 429.")
 
 
 def main():
@@ -112,8 +165,6 @@ def main():
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise RuntimeError("Brak zmiennej GEMINI_API_KEY w pliku .env")
-
-    client = genai.Client(api_key=api_key)
 
     conn = psycopg2.connect(
         host=os.getenv("DB_HOST"),
@@ -149,7 +200,7 @@ def main():
     for idx, (offer_id, raw_details) in enumerate(rows, start=1):
         print(f"[{idx}/{len(rows)}] Analiza ID={offer_id}")
         try:
-            result = analyze_offer(client, raw_details)
+            result = analyze_offer(api_key, raw_details)
             cur.execute("""
                 INSERT INTO real_estate_ai (
                     offer_id,
