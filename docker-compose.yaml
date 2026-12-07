@@ -4,12 +4,12 @@ x-airflow-common:
   env_file:
     - .env
 environment:
-      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=pos...
-      - AIRFLOW__CORE__LOAD_EXAMPLES=False
-      - AIRFLOW__WEBSERVER__SECRET_KEY=${airflo...
-      - _PIP_ADDITIONAL_REQUIREMENTS=requests ... google-genai pydantic
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
+  - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+  - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres/airflow
+  - AIRFLOW__CORE__LOAD_EXAMPLES=False
+  - AIRFLOW__WEBSERVER__SECRET_KEY=${airflowkey}
+  - _PIP_ADDITIONAL_REQUIREMENTS=requests beautifulsoup4 python-dotenv google-genai pydantic
+  - GEMINI_API_KEY=${GEMINI_API_KEY}
       
   volumes:
     - ./DAG:/opt/airflow/dags
