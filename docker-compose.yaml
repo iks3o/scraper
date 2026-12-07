@@ -10,6 +10,7 @@ x-airflow-common:
     - AIRFLOW__WEBSERVER__SECRET_KEY=${airflowkey}
     - _PIP_ADDITIONAL_REQUIREMENTS=requests beautifulsoup4 python-dotenv psycopg2-binary
     - GEMINI_API_KEY=${GEMINI_API_KEY}
+    - GROQ_API_KEY=${GROQ_API_KEY}
   volumes:
     - ./DAG:/opt/airflow/dags
     - ./scraper.py:/opt/airflow/scripts/scraper.py

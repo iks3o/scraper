@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import time
 from typing import Literal, Optional
@@ -10,9 +11,12 @@ from pydantic import BaseModel, Field
 
 load_dotenv()
 
-# Lista modeli w kolejności priorytetu — skrypt automatycznie przełączy się
-# na kolejny w przypadku błędu 503 (przeciążenie), 429 (limit) lub 404.
-MODELS = [
+GROQ_MODELS = [
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+]
+
+GEMINI_MODELS = [
     "gemini-3.8-flash",
     "gemini-3.7-flash",
     "gemini-4-hydrogen",
@@ -78,7 +82,7 @@ class PlotAnalysis(BaseModel):
     )
 
 
-RESPONSE_SCHEMA = {
+GEMINI_RESPONSE_SCHEMA = {
     "type": "OBJECT",
     "properties": {
         "typ_dzialki": {
@@ -127,7 +131,47 @@ Zasady:
 5. Odpowiadaj krótko i rzeczowo po polsku."""
 
 
-def analyze_offer(api_key: str, raw_details: str) -> PlotAnalysis:
+def analyze_with_groq(api_key: str, raw_details: str) -> PlotAnalysis:
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    schema_str = json.dumps(PlotAnalysis.model_json_schema(), ensure_ascii=False)
+    groq_system_prompt = (
+        f"{SYSTEM_PROMPT}\n\n"
+        f"Zwróć odpowiedź WYŁĄCZNIE jako poprawny obiekt JSON zgodny ze schematem:\n{schema_str}"
+    )
+
+    last_error = None
+    for model_name in GROQ_MODELS:
+        payload = {
+            "model": model_name,
+            "temperature": 0.0,
+            "response_format": {"type": "json_object"},
+            "messages": [
+                {"role": "system", "content": groq_system_prompt},
+                {
+                    "role": "user",
+                    "content": f"Przeanalizuj poniższe ogłoszenie działki:\n\n{raw_details[:5500]}",
+                },
+            ],
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=60)
+        if resp.ok:
+            data = resp.json()
+            raw_json = data["choices"][0]["message"]["content"]
+            print(f"  -> Sukces z Groq ({model_name})")
+            return PlotAnalysis.model_validate_json(raw_json)
+
+        last_error = f"Groq {model_name} -> HTTP {resp.status_code}: {resp.text[:200]}"
+        print(f"  -> Pomijam Groq {model_name} (HTTP {resp.status_code})...")
+        time.sleep(1)
+
+    raise RuntimeError(last_error)
+
+
+def analyze_with_gemini(api_key: str, raw_details: str) -> PlotAnalysis:
     payload = {
         "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": [
@@ -142,31 +186,49 @@ def analyze_offer(api_key: str, raw_details: str) -> PlotAnalysis:
         "generationConfig": {
             "temperature": 0.0,
             "responseMimeType": "application/json",
-            "responseSchema": RESPONSE_SCHEMA,
+            "responseSchema": GEMINI_RESPONSE_SCHEMA,
         },
     }
 
     last_error = None
-
-    for model_name in MODELS:
+    for model_name in GEMINI_MODELS:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         resp = requests.post(url, json=payload, timeout=60)
 
         if resp.ok:
             data = resp.json()
             raw_json = data["candidates"][0]["content"]["parts"][0]["text"]
-            print(f"  -> Sukces z modelem: {model_name}")
+            print(f"  -> Sukces z Gemini ({model_name})")
             return PlotAnalysis.model_validate_json(raw_json)
 
-        last_error = f"{model_name} -> HTTP {resp.status_code}: {resp.text[:200]}"
+        last_error = f"Gemini {model_name} -> HTTP {resp.status_code}: {resp.text[:200]}"
         if resp.status_code in (404, 429, 503):
-            print(f"  -> Pomijam {model_name} (HTTP {resp.status_code}), próbuję kolejny model...")
-            time.sleep(2)
+            print(f"  -> Pomijam Gemini {model_name} (HTTP {resp.status_code})...")
+            time.sleep(1)
             continue
 
         raise RuntimeError(last_error)
 
-    raise RuntimeError(f"Wszystkie modele z listy zawiodły. Ostatni błąd: {last_error}")
+    raise RuntimeError(last_error)
+
+
+def analyze_offer(groq_key: Optional[str], gemini_key: Optional[str], raw_details: str) -> PlotAnalysis:
+    errors = []
+
+    if groq_key:
+        try:
+            return analyze_with_groq(groq_key, raw_details)
+        except Exception as exc:
+            errors.append(str(exc))
+            print("  -> Groq niedostępny, przełączam na zapasowe Gemini...")
+
+    if gemini_key:
+        try:
+            return analyze_with_gemini(gemini_key, raw_details)
+        except Exception as exc:
+            errors.append(str(exc))
+
+    raise RuntimeError(" | ".join(errors))
 
 
 def main():
@@ -174,9 +236,11 @@ def main():
     parser.add_argument("--limit", type=int, default=40, help="Ile ofert przeanalizować w paczce")
     args = parser.parse_args()
 
-    api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
-        raise RuntimeError("Brak zmiennej GEMINI_API_KEY w pliku .env")
+    groq_key = os.getenv("GROQ_API_KEY")
+    gemini_key = os.getenv("GEMINI_API_KEY")
+
+    if not groq_key and not gemini_key:
+        raise RuntimeError("Brak zmiennej GROQ_API_KEY oraz GEMINI_API_KEY w pliku .env")
 
     conn = psycopg2.connect(
         host=os.getenv("DB_HOST"),
@@ -212,7 +276,7 @@ def main():
     for idx, (offer_id, raw_details) in enumerate(rows, start=1):
         print(f"[{idx}/{len(rows)}] Analiza ID={offer_id}")
         try:
-            result = analyze_offer(api_key, raw_details)
+            result = analyze_offer(groq_key, gemini_key, raw_details)
             cur.execute("""
                 INSERT INTO real_estate_ai (
                     offer_id,
@@ -272,9 +336,9 @@ def main():
                 print("3 błędy API z rzędu (np. wyczerpany limit dzienny) — przerywam paczkę na dziś.")
                 break
 
-        # 6 sekund odstępu = max 10 zapytań na minutę
+        # 3 sekundy odstępu (Groq ma limit 30 req/min, Gemini 10-15 req/min)
         if idx < len(rows):
-            time.sleep(6.0)
+            time.sleep(3.0)
 
     print(f"Zakończono analizę AI. Przeanalizowano poprawnie: {ok_count}/{len(rows)}.")
     cur.close()
