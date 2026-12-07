@@ -10,9 +10,8 @@ from pydantic import BaseModel, Field
 
 load_dotenv()
 
-# Jeśli w darmowym planie zabraknie dziennego limitu dla 2.5-flash,
-# zmień poniższą stałą na "gemini-2.5-flash-lite"
-MODEL_NAME = "gemini-2.5-flash"
+
+MODEL_NAME = "gemini-3.5-flash-lite"
 
 MediaStatus = Literal["na_dzialce", "w_drodze", "brak", "nieznane"]
 PlotType = Literal[
