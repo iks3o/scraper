@@ -1,5 +1,4 @@
-#kroki z power query z mojego pierwszego podejscia do tego projektu w excelu przekopiowane 
-#i przetlumaczone przez AI :D
+#kroki z pierwszego podejścia do tego projektu w Power Query w Excelu przetłumaczone na język SQL.
 
 CREATE OR REPLACE VIEW real_estate_clean AS
 WITH parsed AS (
